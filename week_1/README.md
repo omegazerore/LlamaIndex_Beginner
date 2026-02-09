@@ -1,189 +1,80 @@
-# LlamaIndex 實作：向量檢索（Vector-based RAG）快速上手 (Week 1)
+# Week 1 — LlamaIndex 向量檢索（Vector-based RAG）最小可行流程
 
-本專案為 RAG（Retrieval-Augmented Generation）教學系列的 Week 1 筆記，示範如何使用 LlamaIndex 架構來建立向量檢索流程，內容涵蓋從 Embeddings、Node 切分、Vector Store、Index 建置到檢索與評估的最小可行範例（MWE）。
+本專案為 Week 1 的教學展示筆記，聚焦於以 LlamaIndex 建構向量檢索型 RAG（Retrieval-Augmented Generation）系統的核心流程與成果。重點在於理解「資料如何被切分為可檢索單位（Nodes）」、「向量化與向量庫的角色」，以及如何從資料到評估建立一個端到端的工作流程。
 
 ---
 
 ## 📅 專案資訊
 
-- **初版日期**：2026.01.04
-- **最近更新**：2026.01.20
-- **筆記版本**：v1.1.0
-- **Notebook**：`notebook.ipynb`（Week 1）
----
-
-## 🚀 核心重點
-
-1. 建立一個可運作的 RAG Pipeline 必須處理三件事：
-   - 將文字轉為向量（Embeddings）
-   - 將文件切分為可檢索的最小單位（Nodes）
-   - 使用 Vector Store + Index 進行語意檢索（Retriever / Query Engine）
-
-2. Node Parser 與 Text Splitter 的選擇直接影響檢索品質：
-   - Chunk 太大會讓 embedding 混淆主題
-   - Chunk 太小會導致語意破碎
-   - 選擇要根據資料類型（Markdown、HTML、程式碼、JSON、長文）與應用場景調整
-
-3. 向量資料庫（Vector Store）與 metadata 支援是實務差異點：
-   - FAISS：高效、適合本地，但 metadata filter 功能有限
-   - Qdrant：支援 metadata 過濾、適合生產與細粒度檢索
+- Notebook：`notebook.ipynb`  
+- 主題：LlamaIndex 最小可行 RAG 流程（Embedding → Vector Store → Index → Retriever → Evaluation）
 
 ---
 
-## 🧩 快速上手（Quick Start）
+## 🚀 本週學習重點（核心概念）
 
-示範流程大致為：
+1. 從文件到可檢索單位（Nodes）
+   - 理解 Document、Node 的差異與角色：Node 為檢索的最小原子單位，決定檢索回傳的語意片段與上下文範圍。
+   - 熟悉常見的 Node Parser 類型（句子/段落/Markdown/HTML/JSON/程式碼專用等），並理解切分粒度對檢索品質的影響。
 
-1. 連接 Ollama（LLM-as-a-Judge / 生成器）
-2. 載入 Embedding model（例如 BAAI/bge-small-en-v1.5）
-3. 選擇並執行 Node Parser（SentenceSplitter、MarkdownNodeParser、HTMLNodeParser 等）
-4. 建立 Vector Store（FAISS / Qdrant）
-5. 建立 VectorStoreIndex 並取得 Retriever / Query Engine
-6. 執行檢索並把 source nodes 提供給 LLM 生成最終回答
+2. Embedding 與 Vector Store
+   - Embedding model 將文字轉為向量（dimension 必須與 vector store 相容）。
+   - 了解常見向量庫的特性與取捨：FAISS（本地高效、L2/Inner-product）、Qdrant（支援 metadata 過濾與持久化）。
+   - 注意向量庫在 metadata 過濾能力上的差異會影響檢索策略設計。
 
-範例程式（省略細節）：
+3. Index 與 Storage Context
+   - Index 作為 Node 與 Vector Store 之間的邏輯橋樑，同時協調 Docstore、Index Store 等儲存層。
+   - Query Engine / Retriever 為上層查詢介面，負責產生 embedding、比較相似度並回傳最相關的 Nodes。
 
-```python
-# Ollama LLM（示意）
-from llama_index.llms.ollama import Ollama
-ollama_llm = Ollama(model="gpt-oss:120b-cloud", request_timeout=60.0)
+4. 資料處理管線（Ingestion Pipeline）
+   - 將 Node Parser、Embedding、Vector Store 等模組串接成可重複的管線，以達到模組化與可替換性。
+   - 在實務上需考量批次化、非同步請求、以及向量計算的效能與成本。
 
-# Embedding model（示範：BAAI/bge-small-en-v1.5，dim=384）
-from llama_index.embeddings.huggingface import HuggingFaceEmbedding
-embed_model = HuggingFaceEmbedding(model_name="BAAI/bge-small-en-v1.5")
-
-# FAISS VectorStore（確保 d 與 embedding 維度一致）
-import faiss
-from llama_index.vector_stores.faiss import FaissVectorStore
-d = 384
-faiss_index = faiss.IndexFlatL2(d)
-vector_store = FaissVectorStore(faiss_index=faiss_index)
-
-# 建立 Index（示意）
-from llama_index.core import StorageContext, VectorStoreIndex
-index = VectorStoreIndex(nodes, embed_model=embed_model, llm=ollama_llm)
-retriever = index.as_retriever(similarity_top_k=3, embed_model=embed_model)
-```
+5. 測試集產生與評估（Dataset & Metrics）
+   - 使用 DatasetGenerator / QueryResponseDataset 從 Nodes 生成問答對（可控制廣度 num 與深度 num_questions_per_chunk）。
+   - 評估面向包含 Correctness、Relevancy、Faithfulness、SemanticSimilarity 等不同維度，適當選擇評估器以反映系統需求。
+   - 評估流程可與檢索設定（similarity_top_k、filters）配合，做端到端表現測量。
 
 ---
 
-## 🔧 技術棧（Tech Stack）
+## 🎯 完成後你會做到什麼
 
-- Framework：LlamaIndex  
-- LLM：Ollama（gpt-oss 系列 for cloud）  
-- Embeddings：HuggingFace（範例：BAAI/bge-small-en-v1.5；另有 BAAI/bge-m3 等更高維度模型）  
-- Vector Stores：FAISS、Qdrant  
-- 檔案處理：FlatReader / PyMuPDFReader / HTMLReader  
-- 語言：Python
-
----
-
-## Node Parser 與 Text Splitter（重點說明）
-
-- Node = 可檢索的最小單位（比 Document 更細）
-- 常見 Node Parsers：
-  - SentenceSplitter：以句子切分（常用）
-  - SentenceWindowNodeParser：每個 node 為單句，但 metadata 保留前後句窗（利於精準 embedding）
-  - MarkdownNodeParser / HTMLNodeParser / JSONNodeParser / SimpleFileNodeParser：依檔案類型解析
-  - SemanticSplitterNodeParser：在已斷句的基礎上，依語意跳躍（semantic breakpoints）進行切分
-  - TokenTextSplitter：依 token 數切分（精細控制）
-  - CodeSplitter：針對程式碼檔做語言-aware 的切分
-
-建議：
-- 對於長篇說明文，使用 SentenceSplitter 或 SemanticSplitter
-- 對於程式碼檔使用 CodeSplitter
-- 需要上下文但又要細粒度時，使用 SentenceWindowNodeParser
+- 能夠評估並選擇合適的 Node Parser 與切分策略（例如：句子切分、token/semantic 切分、Markdown/HTML 專用解析器），理解其對檢索與生成的影響。  
+- 建置一個基本的向量檢索 Pipeline：將文件切分為 Nodes、產生 embeddings、寫入向量庫並以 Index 對外提供 Retriever / Query Engine。  
+- 選擇並部署向量儲存（FAISS 或 Qdrant 等），理解 metadata 過濾能力與相容性需求。  
+- 利用 DatasetGenerator 從 Nodes 自動生成測試題，並以 QueryResponseDataset 組織問答樣本以供評估。  
+- 使用 LlamaIndex 提供的多種評估器（正確性、相關性、忠實度、語意相似度）進行批次化評估，並解析不同指標所反映的系統弱點。  
+- 針對實務考量（向量維度一致性、chunk 大小選擇、非同步呼叫限制）進行合理配置以提升穩定性與效能。
 
 ---
 
-## Vector Store：FAISS 與 Qdrant 比較
+## ⚙️ 技術棧（示意）
 
-- FAISS
-  - 優點：本地效能高、輕量
-  - 限制：不支援 metadata-level filtering（或較不方便）
-  - 注意：建立 Index 時需供入與 embedding 維度一致的 d（例：384 / 1024）
-
-- Qdrant
-  - 優點：支援 metadata filter、向量集合管理、可用於遠端/容器化部署
-  - 使用時需注意同步 aclient（async）或 client（sync）的差異
+- LlamaIndex（Index / Node Parser / Ingestion / Evaluation）  
+- Embedding models：BAAI/bge-small-en-v1.5（示範用，維度與效能考量）或 BAAI/bge-m3（更高維度用例）  
+- 向量儲存：FAISS（本地快速）、Qdrant（支援 metadata filter 與持久化）  
+- LLM：Ollama（用於 query generation、回答生成與某些評估器）  
+- 其他：Document readers（PyMuPDF、FlatReader 等）、非同步工具與批次管理
 
 ---
 
-## Index 建置與 StorageContext（概念補充）
+## 🧭 實務注意事項與建議（非教學步驟）
 
-- StorageContext 管理 Vector Store、Docstore、Index Store 與可選的 Property Graph Store（若要做知識圖）
-- VectorStoreIndex 提供 as_retriever / as_query_engine 的便利介面
-- 建議在建置時同時指定 embed_model 與 llm（可在 as_query_engine 時覆寫）
-
----
-
-## 檢索（Retrieval）與 Query Engine
-
-- Retriever 的職責：
-  - 把 query 轉為 embedding
-  - 與 vector store 比對並回傳最相近的 nodes（NodeWithScore）
-- Query Engine 則負責更上層的處理：拼接 context、呼叫 LLM 生成最終回答
-- 注意：retriever 回傳的是 Node 清單（不是最終文字答案），需由 LLM 進行融合與生成
+- 向量維度需在 embedding model 與 vector store 之間一致，切記檢查模型輸出維度。  
+- Chunk 化策略（過大或過小）會直接影響檢索精準度與生成品質，務必根據資料性質調整。  
+- 若向量庫不支援 metadata 過濾（例如某些 FAISS 設定），但應用需依據 metadata 篩選，請考慮使用支援過濾的向量庫或在上層實作補強。  
+- 大規模或批次化呼叫 LLM/向量服務時，需考量速率限制、非同步處理與重試策略以提升穩定性與成本效率。  
+- 評估時選擇多維指標（correctness、faithfulness、relevancy、similarity），以免單一指標掩蓋系統實際弱點。
 
 ---
 
-## 問答集生成（Dataset Generation）與參數說明
+## ✅ 建議的後續學習方向
 
-使用 LlamaIndex 的 DatasetGenerator / QueryResponseDataset 可自動從 nodes 生成問答集。兩個常見參數影響產出量：
-
-- num_questions_per_chunk（深度）  
-  - 每個 node 由 LLM 生成的問題數（控制單一 node 的挖掘深度）
-
-- num（廣度）  
-  - 從所選 nodes 中總共要處理多少個 node（控制覆蓋範圍）
-
-公式：Total Questions = num * num_questions_per_chunk
-
-實務建議：分批（batch）呼叫 LLM 以降低 API 失敗率並控制成本（例如每批 5 個 node，之後休息 1–2 秒）。
+- 深入比較不同 Node Parser 對下游 QA 與多跳推理的影響（SemanticSplitter、Hierarchical Parser 等）。  
+- 探索 Metadata-aware 檢索與過濾策略，尤其在公司內部資料使用場景下的權限與分區要求。  
+- 將評估流程自動化（BatchEval / CI 整合），並以回歸測試監控 Faithfulness 與 Relevancy 變化。  
+- 與知識圖（KG）或 Multi-hop 測試集生成結合，提升系統在跨文件推理任務的健壯性。
 
 ---
 
-## 評估（Evaluation）— LlamaIndex 內建評估器
-
-常見 Evaluator：
-
-- CorrectnessEvaluator（正確性，需要 reference）
-- SemanticSimilarityEvaluator（語意相似度，使用 embed model）
-- RelevancyEvaluator（回答是否針對問題）
-- FaithfulnessEvaluator（是否忠實於被檢索的 Context）
-
-BatchEvalRunner 可並行執行多個 evaluator，並輸出結果表格（get_results_df）方便比較不同 Vector Store / Index 設定的效能。
-
-範例流程（簡化）：
-
-```python
-from llama_index.core.evaluation import CorrectnessEvaluator, FaithfulnessEvaluator, RelevancyEvaluator, SemanticSimilarityEvaluator
-evaluator_c = CorrectnessEvaluator(llm=ollama_llm)
-evaluator_f = FaithfulnessEvaluator(llm=ollama_llm)
-evaluator_r = RelevancyEvaluator(llm=ollama_llm)
-evaluator_s = SemanticSimilarityEvaluator(embed_model=embed_model)
-
-# Batch run with BatchEvalRunner...
-```
-
----
-
-## 注意事項與實務提示
-
-- Embedding 維度必須一致：向量資料庫的 d 要與 embedding model 輸出維度相符（例：BAAI/bge-small-en-v1.5 → d=384；bge-m3 → d=1024）。
-- 小心 token / chunk 大小：避免一次送入過長文本超出 LLM 上下文限制。
-- metadata-filter：若需要以 metadata 做精準過濾，建議使用支援 metadata 的 vector store（如 Qdrant）。
-- 並發控制：對 cloud LLM 做大量請求時，需設定合適的 batch 與 rate limit（可用 run_config / asyncio 分批）。
-- 評估成本：使用 LLM-based evaluator（LLM-as-a-Judge）會增加成本，請在樣本量上做好取捨。
-
----
-
-## 參考資料與延伸閱讀
-
-- LlamaIndex 官方文件（Node Parsers / Vector Stores / Evaluation）  
-- Ollama Cloud（模型連線與使用）  
-- FAISS / Qdrant 官方說明
-
----
-
-如果你想要範例程式或 step-by-step 的執行筆記（含完整 code cell），請參考 notebook.ipynb。需要我幫你把 notebook 中的某段流程拆成可直接複製執行的 script 嗎？
+若你已閱讀 Notebook，本 README 應幫助你快速把握本週學習的目標與最終可交付的能力：建立一條可運行的 LlamaIndex-based RAG 管線、產出測試資料並以多維評估指標衡量系統表現，為後續強化檢索策略、知識圖或多跳推理奠定基礎。

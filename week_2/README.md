@@ -1,133 +1,94 @@
-# 持久化 RAG：從資料建模到進階檢索（Week 2）
+# 持久化 RAG 系統實戰（Week 2）
 
-本專案為 RAG（Retrieval-Augmented Generation）工程實作的 **Week 2 教學筆記**，重點在於如何建立「可持久化（Persistent）、可擴展（Scalable）且穩健」的 RAG 系統。範例以 LlamaIndex 結合 FAISS / Qdrant，並示範常見陷阱與修正策略。
+本專案為 Week 2 的工程導向筆記，聚焦於把 RAG（Retrieval-Augmented Generation）從「可跑的原型」進階為「可持久化、可擴展且可維運」的工程化系統。內容涵蓋資料建模、向量儲存（FAISS / Qdrant）之持久化策略、Multi‑Index 管理，以及多種進階檢索策略的設計與取捨。
 
 ---
 
 ## 📅 專案資訊
 
-- **初版日期**：2026.01.06
-- **最新更新**：2026.01.21
-- **筆記版本**：v1.1.0
-- **Notebook**：`notebook.ipynb`
----
-
-## 🚀 本週核心重點
-
-1. 為何「持久化」重要  
-   - RAG 是狀態型系統：向量/索引的生命週期、index_id 與 storage context 的一致性，直接影響系統可用性與維護成本。
-   - 常見錯誤來源：embedding 維度不一致、向量雖然已寫進磁碟但無法被查到、隨資料成長檢索品質下降。
-
-2. 建立可靠的 Document Layer（資料建模）  
-   - 在資料輸入階段就規劃好 metadata（例如 author、source、file_name），metadata 不只是裝飾，而是後續 filter / auto-retrieval 的基礎。
-   - 合理的 chunking（chunk_size / overlap / sentence splitter）會影響 retrieval 精準度與上下文完整性。
-
-3. StorageContext 與 Index 管理（核心概念）  
-   - StorageContext 是索引一致性的邊界（單一 StorageContext 下可管理多個 index）。
-   - index_id 必須同步更新到 storage_context.index_store；否則會殘留 unused/ghost index。
-   - Persist 與 Load 的正確順序與方式（例如 FaissVectorStore.from_persist_dir / Qdrant 的 Async client 設定）是關鍵。
-
-4. 向量資料庫比較：FAISS vs Qdrant  
-   - FAISS：輕量、單機、速度快（需注意向量維度與 index 型別對應）。  
-   - Qdrant：支援持久化、過程中可異步操作、適合大規模部署與複雜過濾（metadata filtering / Auto-Retrieval）。
-
-5. 進階檢索策略（提升精準度與上下文還原）
-   - Small-to-Big Retrieval（Sentence Window）：單句 embedding + 回傳時擴展 window，適合長文件與精細事實查詢。
-   - Auto-Retrieval（Metadata-driven）：LLM 推斷可能的 metadata filter，再在 filter 後的子空間做向量搜尋（降低雜訊）。
-   - Hierarchical Nodes + AutoMergingRetriever：Leaf → Parent 的自動合併，平衡精準與上下文完整性。
-   - SummaryIndex / RecursiveRetriever / IndexNode：建立多層索引與遞迴檢索管線，實現由粗到細的檢索流程。
+- 初版日期：2026.02.xx  
+- 筆記版本：v1.0.0  
+- Notebook：`notebook.ipynb`  
+- 模組：week_2
 
 ---
 
-## 🧠 設計原則（Design Philosophy）
+## 🚀 本週核心主題與成果摘要
 
-- 系統化地把「工程痛點」變成可檢測的流程（例如：persist → load → query 驗證）。  
-- 把 metadata 視為第一階檢索過濾器（在大資料量下先縮小候選集合）。  
-- StorageContext = 一致性邊界（所有 index 的資源與 docstore 在此統一管理）。  
-- 以可重現、可回滾的方式執行 persist / update（避免在 loop 中每次 persist，改為最後一次 persist）。
+本週重點放在「系統可靠性與檢索精準度」的工程問題上。完成本週內容後，你將能夠：
 
----
-
-## 🛠️ 技術棧（Tech Stack）
-
-- Framework：LlamaIndex (最新穩定版)  
-- Vector DB：FAISS（IndexFlatL2） / Qdrant（AsyncQdrantClient）  
-- Embeddings：HuggingFace Embedding（BAAI/bge-m3）  
-- LLM-as-a-Judge & Response：Ollama（gpt-oss:120b-cloud）  
-- Data loading：SimpleDirectoryReader / wikipediaapi  
-- Text splitter：RecursiveCharacterTextSplitter、SentenceWindowNodeParser、HierarchicalNodeParser  
-- 其他：Python、asyncio、shutil、pathlib
+- 辨識並排解常見的 persistence 問題（例如向量維度不一致、向量存在但檢索不到等），理解其對系統穩定性的影響。  
+- 設計並實作可持久化的向量儲存架構（FAISS、Qdrant），確保 Index 與 Storage Context 的一致性與可恢復性。  
+- 管理 multi‑index 與 shared storage context，實現同一儲存後端中多個索引的協調與更新流程。  
+- 選擇並套用適合不同規模與查詢型態的檢索策略，以在精準度與上下文完整性間做有效權衡。  
+- 建構混合式檢索管線（包含句級、段落級與摘要級索引），以支援從「精細事實定位」到「高階概覽理解」的查詢需求。  
 
 ---
 
-## ⚙️ Quick Start（重點步驟速覽）
+## 🧭 核心議題（高階概念）
 
-1. 資料蒐集與 metadata 設計（範例使用 Wikipedia 中文）  
-2. 建立 nodes（Semantic / Sentence / Hierarchical splitters）並產生 embeddings  
-3. 建立 VectorStore（FAISS 或 Qdrant）並以 StorageContext 管理  
-4. persist → load → query 驗證索引是否可用  
-5. 若加入新資料：為新 nodes 計算 embedding → insert_nodes → 最後 persist storage_context  
-6. 若共享 StorageContext 管理多個索引：手動 set_index_id 並同步 storage_context.index_store（避免殘留 auto-generated id）
+1. 資料建模（Document Layer）
+- 資料與 metadata 的結構直接影響檢索效果與後續擴展性。合理的 metadata 設計可作為搜尋子空間的約束條件，並提升檢索在大規模資料上的穩健性。
 
-（Notebook 已包含完整程式碼範例，請依序執行並觀察每一步的輸出）
+2. Persistence 與儲存一致性
+- 向量儲存（FAISS / Qdrant）需與索引元結構（index metadata / index_id / storage context）保持一致。持久化不僅是把向量寫到磁碟，更要確保 Index 與 DocStore 的邏輯一致性，才能在重啟或擴容後預期地還原系統狀態。
 
----
+3. Multi‑Index 管理
+- 當系統包含多個獨立資料集或需按主題拆分索引時，應採用能支援多索引管理的儲存邏輯，以避免遺留未使用的臨時索引或索引 ID 衝突，並保留有效的更新/刪除機制。
 
-## 📌 常見的陷阱與對策
-
-- 向量維度錯誤（embedding 維度 d 與 FAISS index 建構必須一致）  
-  → 將 embedding model 與 index 建立的 d 統一，並在 load 時避免手動初始化空 index。
-
-- Persist 後查不到向量  
-  → 使用官方提供的 from_persist_dir / from_persist_dir 方法還原 vector store，不要自行建立空的 index 再覆寫。
-
-- 多次建立 index 導致 storage_context 中遺留多個無用 index_id  
-  → 建立 index 後立即 set_index_id 並把原始 auto-generated id 刪除；在 loop 結束後才 persist。
-
-- Auto-Retrieval 無法搭配 FAISS  
-  → Auto-Retrieval 需要支援 metadata filtering 的 vector store，Qdrant 更適合此用例。
+4. 檢索粒度與上下文權衡
+- 小 chunk（句級）有利於精準匹配與事實定位；大 chunk（段落/章節）則有助於保留語境與完整性。適當的分層索引（hierarchical nodes）和自動合併機制可以在兩者間取得平衡。
 
 ---
 
-## 🔍 進階檢索速覽（你會在 Notebook 裡實作的幾種模式）
+## 🔍 進階檢索策略（你會接觸到的方案與適用場景）
 
-- Sentence Window（Small-to-Big）  
-  - Node parser：SentenceWindowNodeParser  
-  - Query 時使用 MetadataReplacementPostProcessor 還原 window 上下文
+- Small‑to‑Big Retrieval（Sentence Window）
+  - 適用於長文件與精細事實查詢，能在精準命中與上下文還原間取得折衷。
 
-- Auto-Retrieval（Metadata-driven）  
-  - 定義 VectorStoreInfo / MetadataInfo  
-  - LLM 推斷 filter → 在 filter 子集做向量檢索（減少雜訊）
+- Auto‑Retrieval（Metadata‑driven Retrieval）
+  - 當資料規模擴大時，先以 metadata 收窄搜尋子空間，再進行向量搜尋，可有效抑制雜訊。
 
-- HierarchicalNodeParser + AutoMergingRetriever  
-  - 建立 leaf / mid / root 節點並把所有 node 存入 docstore（即使只有 leaf 被向量化）  
-  - 檢索 leaf 後回溯 parent_id，判定合併條件，回傳父節點以提供完整上下文
+- Hierarchical Parsing + Auto‑Merging Retriever
+  - 建立多層節點（root / mid / leaf），在多個 leaf 被檢索到時自動向上合併為父節點以提供完整上下文，改善斷章取義與碎片化輸入對生成品質的影響。
 
-- SummaryIndex / RecursiveRetriever / IndexNode  
-  - 用 SummaryIndex 做 top-level overview（快速定位領域）  
-  - 每個 summary 對應一個 IndexNode（指向下層 index）  
-  - RecursiveRetriever 會從 top 層沿著 IndexNode 逐層遞迴檢索，並可選擇每層是否由 QueryEngine 用 LLM 直接合成答案
+- Summary Index（全域語意摘要）
+  - 提供全局視角與高層次摘要，適合需要概覽或整體理解的查詢，並能與更細粒度索引協同使用。
+
+- Recursive Retriever + IndexNode（階層式遞迴檢索）
+  - 以索引節點作為連結不同層級索引的橋樑，讓檢索由粗到細、分層深入，適合大型、結構化知識庫的擴展式檢索流程。
 
 ---
 
-## ✅ Notebook 內容對應（你將學到的實作）
+## 🧩 完成後你會做到什麼（能力導向）
 
-- 資料抓取、metadata 補齊與 Document 物件化  
-- 各類 node parser（semantic / sentence / hierarchical / sentence window）的使用與比較  
-- FAISS 與 Qdrant 的 StorageContext 建立、persist、load 範例  
-- 如何新增 nodes、插入並更新現有 index（包含向量化步驟）  
-- Shared StorageContext 的 multi-index 管理與 cleanup 範例（set_index_id、index_store 操作）  
-- Auto-Retrieval、AutoMergingRetriever、RecursiveRetriever 與 IndexNode 的實務範例  
-- SummaryIndex 與 response_mode（compact / refine / tree_summarize 等）差異實驗
+- 設計與評估向量儲存方案的可靠性（FAISS vs Qdrant 的工程考量）。  
+- 建立可恢復的 storage context 與索引管理流程，支援索引的持續更新與擴容。  
+- 在不同查詢類型下選擇最合適的檢索管線（句級/段落/摘要/遞迴式），並理解其優劣與運營成本。  
+- 組裝混合索引架構（SummaryIndex + VectorIndex + Hierarchical Nodes），以提升系統在真實世界資料下的可用性。  
+- 在系統運維層面辨識常見問題並採取對應緩解策略，提升 RAG 系統的穩定性與使用者體驗。
 
 ---
 
-## 🏁 回家挑戰（Homework）
+## 🛠️ 技術棧（高階概覽）
 
-- 嘗試把現有的 RecursiveRetriever pipeline persist 下來，並重新從磁碟還原後驗證遞迴檢索是否仍能正確找到下層索引（特別注意 storage_context.docstore 是否包含所有層級的 node）。  
-- 將 Auto-Retrieval 的 metadata 設計延伸：加入多個 metadata 欄位（例如 publication_year、genre），觀察 LLM 推斷 filter 的效果與檢索回傳品質的變化。  
-- 將 FAISS 改為 HNSW 索引或其他 ANN 結構，測試在大量資料下的查詢效能與 recall 變化。
+- 檢索索引框架：LlamaIndex  
+- 向量儲存：FAISS、Qdrant  
+- Embeddings：HuggingFace（BAAI/bge-m3）或等價向量模型  
+- LLM（回應合成與檢索策略驅動）：Ollama / 其他 LLM  
+- 文件處理：文本分割器、階層化節點解析器（sentence / hierarchical）  
+- 儲存協調：Storage Context / DocStore / Multi‑Index 管理機制
 
 ---
 
-若要進一步實作，請直接打開 notebook.ipynb，按單元格順序執行並觀察每一步的輸出與 persist 檔案（./week_2/ 目錄下的 storage_*）。祝你在建構可持久化的 RAG 系統時事事順利！
+## 核心工程原則（高層指導方針）
+
+- 系統視為「Stateful」：把索引當成長期的系統狀態來設計與管理，而非一次性腳本產物。  
+- Metadata 作為搜尋第一道濾網：把 metadata 視為縮小檢索空間與提升精準度的工程工具。  
+- 粒度與上下文的平衡：使用分層索引與動態合併來兼顧精準度與語境完整性。  
+- 善用混合索引：不同索引類型應並存並互相補強，根據查詢需求動態選擇最合適的檢索路徑。  
+- 持久化即是可復原性：持久化設計應考量重啟、擴容、資料更新與 index lifecycle 的一致性與可追蹤性。
+
+---
+
+若你是工程導向的使用者，本週內容能幫助你把 RAG 系統從原型推進到可長期運營的生產化系統，並掌握在面對大規模資料與多樣查詢時，如何選擇與協調索引與檢索策略以維持系統穩定與檢索品質。

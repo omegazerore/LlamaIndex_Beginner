@@ -1,166 +1,87 @@
-# 進階檢索策略 - Part 4 (Week 4)
+# 進階檢索策略：ReRank 與 Hybrid Retriever（Week 4）
 
-本專案為 RAG（Retrieval-Augmented Generation）系列的 Week 4 教學筆記，聚焦於「重排（Re-Ranking）」與「混合檢索（Hybrid Retrieval）」的進階實作與策略選擇。內容涵蓋本地開源 reranker（如 BGE-Reranker）、LLM-based reranker（RankGPT / Cohere Rerank 4）、以及 BM25、QueryFusion 等混合式檢索器實作與調校建議。
+本專案為 Week 4 教學筆記，聚焦於檢索系統中「重新排序（Re-ranking）」與「混合檢索（Hybrid Retrieval）」的實務策略與比較。內容涵蓋本地開源 reranker、以 LLM 為基礎的列表式重排序、託管型重排序服務，以及如何將關鍵字檢索與語意檢索結合以提升召回與精準度。
 
 ---
 
 ## 📅 專案資訊
 
-- 初版日期：2026.02.02  
-- 筆記版本：v1.0.0  
-- Notebook：`notebook.ipynb`  
-- 週次：week_4
+- **模組**：week_4  
+- **Notebook**：notebook.ipynb
+
 ---
 
 ## 🚀 本週核心重點
 
-1. 理解 ReRank 在兩階段檢索流程中的角色與 trade-off  
-2. 在本地部署高品質 Cross-Encoder reranker（FlagEmbeddingReranker / BGE-Reranker）  
-3. 使用 LLM 做 Listwise ReRanking（RankGPT / Cohere Rerank 4）以取得更強的語意判別力  
-4. 掌握 BM25 的使用方式、metadata filtering 與中文 tokenization（jieba / BPE）  
-5. 結合向量檢索與關鍵字檢索的 Hybrid Retrieval（QueryFusionRetriever），並理解多種融合模式（RRF / Relative / Distribution-based / Simple）
+### 1. ReRank：二階段檢索架構的關鍵
+- 理念：以「先廣後精」的檢索漏斗來平衡速度與精準度。第一階段以向量搜尋快速召回大量候選結果；第二階段再以高容量或更高理解力的模型對候選集做精排（Re-ranking）。
+- 關鍵參數：top_n（最終送入 LLM 作為 Context 的文檔數量），決定資訊完整性與成本/延遲之間的折衷。
+
+### 2. 在地/託管 ReRank 方案比較
+- FlagEmbeddingReranker（BAAI/bge-reranker）
+  - 特性：Cross-Encoder 架構、適合在自有 GPU 上執行以節省外部 API 成本、對短候選集（例如前 10–50 筆）有高排序精度。
+- RankGPT / GPTReranker
+  - 特性：Listwise 重排序，利用強大 LLM 的推理能力對整組候選同時排序，適合作為「最後磨光」的高標準步驟；成本與延遲較高。
+- Cohere Rerank 4（託管）
+  - 特性：企業級穩定性、多語言與長上下文支援（32k token）、提供 Pro / Fast 等不同性能/延遲選擇，適合生產環境。
+
+### 3. 多層 ReRank 與 Ensemble 策略
+- 動機：以多階段、多模型的方式結合不同排序訊號（向量相似度、關鍵詞重疊、LLM-based 判斷），達成更穩定且可靠的排序結果。
+- 成效：先用快速、低成本模型過濾，再以高理解力模型精排，能同時兼顧 recall 與 precision，同時降低將大量雜訊送入昂貴 LLM 的成本。
+
+### 4. Hybrid Retriever（混合式檢索）
+- 核心：結合 BM25（關鍵字/倒排索引）與語意向量檢索（FAISS 等）以彌補單一檢索器的盲點。
+- 優勢：
+  - BM25 擅長精確字詞與專有名詞匹配，向量檢索擅長語意相似但用詞不同的文件；兩者合併能顯著提升召回率與實務可用性。
+- 應用：支援 metadata filtering、持久化 docstore，以及在多語言或中文斷詞場景下的調適。
+
+### 5. QueryFusion / RAG-Fusion 思維
+- 概念：透過產生多個衍生查詢、並融合來自不同檢索器的結果（例如 Reciprocal Rank Fusion、Relative Score Fusion 等），以多角度捕捉語意並降低單一查詢的不確定性。
+- Fusion 模式比較（選擇影響排序混合行為）：
+  - Reciprocal Rank Fusion（RRF）：根據名次加權，通用且低成本。
+  - Relative Score Fusion：正規化分數後融合，適用於信心分數可靠的檢索器。
+  - Distribution-Based Score Fusion：考量分數分布（mean、std），用於處理不同檢索器的分數尺度差異。
+  - Simple Fusion：基本串接或加總，常作為基線。
+
+### 6. 中文斷詞與實務注意事項
+- 中文場景需處理分詞/tokenization（例如 jieba 與自訂繁中字典），BM25 與混合檢索的效果高度依賴於斷詞品質與停用詞設定。
+- 在中文資料上實作 Hybrid Retriever 時，需同步評估分詞、檢索器配置與向量化模型的一致性。
 
 ---
 
-## 🔍 ReRank（重新排序）概念總結
+## 🧠 本週學習目標（完成後你會做到什麼）
 
-- 兩階段檢索（Retrieval Funnel）：
-  - 第一階段：向量檢索或 BM25 快速召回大量候選（例如 30–100 筆）
-  - 第二階段：用高精度 reranker（cross-encoder / LLM）在候選中精選 top_n，提供給 LLM 作為上下文
-- top_n：決定最終傳給 LLM 的文件數量，是準確度、成本與延遲間的平衡參數
-
-建議值（參考）
-- 一般問答（FAQ、客服）：top_n = 3–5  
-- 技術引用、需引用文件：top_n = 5–8  
-- 複雜推理、多來源整合：top_n = 10+
+- 理解兩階段檢索（Candidate Retrieval → Re-ranking）的設計，並能說明何時使用重排與設定 top_n 的考量。  
+- 能比較並判斷不同 ReRank 解法（本地 Cross-Encoder、LLM-based 列表式重排、託管 Rerank 服務）在成本、延遲、準確度與可部署性的取捨。  
+- 能將 BM25 與語意向量檢索結合為混合式檢索器，理解何時靠關鍵字、何時靠語意搜尋來提高召回與精準度。  
+- 了解 QueryFusion（多查詢生成 + 結果融合）如何增強檢索的穩健性，以及常用的融合演算法（RRF、Relative Score、Distribution-Based）。  
+- 在中文檢索場景中掌握分詞（tokenization）對檢索結果的影響，並能評估斷詞策略對 BM25 與向量檢索的影響。
 
 ---
 
-## 🛠 主要 ReRank 方案比較
+## ⚖️ 設計原則（實務考量）
 
-| 方案 | 成本 | 速度 | 適用場景 |
-|---|---:|---:|---|
-| BGE (Local, FlagEmbeddingReranker) | 低（需 GPU） | 中 | 隱私要求高、想在本地執行高品質 rerank |
-| RankGPT（LLM listwise） | 高（API token） | 慢 | 對語意理解與長文本排序需求極高 |
-| Cohere Rerank 4（託管） | 中（按次計費） | 快 | 企業級生產、多語言與長上下文需求 |
-
----
-
-## FlagEmbeddingReranker（BAAI/bge-reranker 系列）
-
-- 類型：Cross-Encoder（同時輸入 query 與 doc，計算精準相關性分數）
-- 優勢：在少量候選上提供非常精準的排序結果
-- 取捨：計算成本高（無法大規模即時對大量候選排序），通常搭配第一階段 Vector Search（粗選）使用
-- 實務建議：將前段候選數設定為 30–100，再用 reranker 精選 5–20 筆傳給 LLM
+- 以「效率 → 精準」分工：大型系統中，昂貴模型應只處理有限的高潛力候選，降低成本並控制延遲。  
+- 多訊號融合比單一指標穩定：結合名次、分數與 LLM 判斷可減少單一方法的偏誤。  
+- 針對語言與資料型態微調檢索策略：中文需重視分詞；技術文檔可偏好向量檢索補語意；專名詞或數字可仰賴 BM25。  
+- 監控與可觀察性：在引入多階段 ReRank 或 ensemble 時，保留中間結果以便檢測何處出錯（Recall 損失 vs. Precision 提升）。
 
 ---
 
-## GPTReranker（RankGPT / Listwise）
+## 🛠️ 技術棧（參考）
 
-- 方法：將 query 與整個候選列表一起送入 LLM，要求輸出依相關性排序的文件編號（Listwise）
-- 優勢：充分利用大型模型的推理能力，能理解細緻的語意與上下文需求
-- 欠缺：成本（token）與延遲較高，適合用作「最後一道精選」或高價值場景
-
----
-
-## Cohere Rerank 4（託管商業方案）
-
-- 特性：
-  - 支援 32k tokens 的長上下文
-  - 多語言與跨語言能力優秀
-  - 提供 Pro 與 Fast 版本以平衡準確性與延遲
-- 適用情境：企業級應用、需要處理跨語言或長文檔的重排序任務
+- ReRank / Reranker：
+  - 本地 Cross-Encoder：BAAI/bge-reranker 系列（FlagEmbeddingReranker）
+  - LLM-based 列表式重排：RankGPT / GPTReranker
+  - 託管服務：Cohere Rerank v4
+- 向量檢索：FAISS、HuggingFace embeddings（如 BAAI/bge-m3）
+- 關鍵字檢索：BM25（多種實作）、倒排索引
+- 混合策略：QueryFusionRetriever、Reciprocal Rank Fusion（RRF）、Relative/Distribution-based fusion
+- 中文處理：jieba（自訂繁中字典）、自訂 tokenizer 與停用詞表
+- 應用框架：LlamaIndex / RetrieverQueryEngine、LangChain（互補）
 
 ---
 
-## 🔁 多層 / 複數 ReRank 的價值
+## 最後總結
 
-為何採用多重 ReRank？
-- 初層快速篩選（速度與成本優先）→ 後層精排（精度優先）
-- 保持高 recall 的同時逐步提升 precision
-- 結合不同訊號（向量相似、關鍵字重疊、LLM-based relevance）使排序更穩定
-- 最終提供更乾淨、集中且有助 LLM 生成的上下文
-
-範例流程：Vector Search (top_k=50) → BGE-Reranker → Cohere/RankGPT（最終 top_n）
-
----
-
-## 🔀 Hybrid Retriever（BM25 + Semantic）
-
-當向量檢索出現召回不足（未找到關鍵字或精確說法）時，BM25 與其他關鍵字檢索器能補強召回率。Hybrid Retriever（如 QueryFusionRetriever）結合二者優點，常見做法：
-
-- BM25：精確字詞 / 專有名詞、數字、程式碼匹配
-- FAISS（向量）：語意近似、同義改寫捕捉
-- QueryFusion：整合多檢索器結果、使用 RRF 或其他融合策略重新排序
-
----
-
-## BM25 使用方式（快速要點）
-
-兩種常見建立 BM25 的方式：
-1. 直接從 nodes 建立（適合小型資料、快速測試）
-2. 先存入 docstore（SimpleDocumentStore / Redis / MongoDB），再建立 BM25Retriever（適合大型或分散式系統）
-
-Metadata filtering：可在 BM25 檢索時加入 metadata filters（例如 headquarter=San Francisco）以縮小檢索範圍。
-
-中文處理：需注意 tokenizer。常見工具：jieba（可搭配繁體字典 dict.txt.big），或自行實作 BPE / tokenization pipeline。
-
----
-
-## QueryFusionRetriever 與 RAG-Fusion 思想
-
-- QueryFusionRetriever 可以同時呼叫多個 retriever（向量 + BM25），並支援延伸查詢（num_queries）由 LLM 生成多個改寫查詢以增加召回多樣性。
-- num_queries：會產生除原查詢外的多個擴充查詢（例如設定為 4，則總查詢為原始 + 3 個改寫查詢）
-- 融合模式（FUSION_MODES）：
-  1. RECIPROCAL_RANK（RRF，預設）— 根據排名加權合併，簡單且穩健  
-  2. RELATIVE_SCORE — 將不同檢索器的分數正規化後平均  
-  3. DIST_BASED_SCORE — 考慮分數分佈（平均與標準差）  
-  4. SIMPLE — 基本串接或加總，適合作為 baseline
-
-RAG-Fusion 的核心：用多角度查詢補足原始查詢不確定性，並用融合策略降低單一檢索偏誤。
-
----
-
-## 中文 Tokenization / 實務技巧
-
-- 建議使用 jieba 並載入繁體字典（dict.txt.big）以改善繁體中文分詞結果
-- 在 BM25 或其他基於詞的檢索下，良好的 tokenizer 是召回率與精準度的關鍵
-- 若需更精細控制，可考慮 BPE 或自訂詞彙表（視 embedding model 與向量化策略而定）
-
----
-
-## 🧰 技術棧（Tech Stack）
-
-- 檢索索引 / Framework：LlamaIndex (舊稱 GPT Index)  
-- 向量資料庫：FAISS  
-- 本地 reranker：FlagEmbedding / BGE-Reranker（BAAI）  
-- LLM（推理 / RankGPT）：Ollama（gpt-oss:120b-cloud）或其他託管 LLM  
-- 託管 ReRank：Cohere Rerank v4  
-- Keyword Retriever：BM25Retriever（支援 docstore）  
-- 中文分詞：jieba（可搭配繁體字典）  
-- 觀測 / tracing（選項）：Arize Phoenix (phoenix)  
-- Embeddings：BAAI/bge-m3（示例）  
-- 開發語言：Python
-
----
-
-## ✅ 實務建議 (Best Practices)
-
-- 先評估第一階段檢索的召回（Recall），再決定是否要加重排或混合檢索策略  
-- 在有限 GPU / CPU 下，用小範圍（top_k 30–100）做 Cross-Encoder 重排，避免一次處理大量候選  
-- 結合 metadata filter 可顯著提升精準度（特別在企業文件與結構化資料中）  
-- 對於多語言或長輸入場景，考慮 Cohere Rerank 4 或類似長上下文支援的託管方案  
-- 使用 QueryFusionRetriever 時，調整 num_queries 與 fusion mode 以找到最適合場景的召回/精準平衡
-
----
-
-## 開始使用（快速檢查清單）
-
-- 將資料放置：week_4/data/*.txt  
-- 若使用中文分詞：準備 jieba 繁體字典（week_4/dict.txt.big）並載入  
-- 若使用本地 BGE reranker：確認可用 GPU 並安裝 FlagEmbedding  
-- 建立 index（FAISS + HuggingFaceEmbedding），再搭配 reranker / BM25 / QueryFusion Retriever 進行測試
-
----
-
-若需範例程式片段、Notebook 中的完整實作或範例查詢測試，請開啟同目錄下的 `notebook.ipynb`。
+本週重點不在於單一工具的用法，而在於建立一套可解釋、可衡量且可落地的檢索策略：如何在有限成本與延遲下，同時兼顧召回（Recall）與排序精度（Precision）；如何在中文/英語混合或專業領域資料中，合理選擇並組合 BM25、向量檢索與不同類型的 ReRank。掌握這些策略後，你將能設計出在生產環境中既穩定又具有競爭力的 RAG 檢索管線。
